@@ -1,6 +1,6 @@
 // Coach service worker: keeps the app working offline. Bump VERSION on each release.
-const VERSION = 'coach-v1';
-const SHELL = ['./', 'index.html', 'app.js', 'schedule.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+const VERSION = 'coach-v2';
+const SHELL = ['./', 'index.html', 'app.js', 'schedule.js', 'nutrition.js', 'foods.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
