@@ -17,7 +17,7 @@
     owed: [],               // [{title, from, kind}]
     myFoods: [],            // [{name, serving, g, kcal, p, c, f, fib, recipe?}]
     settings: { protein: 132, fiber: 38, water: 3.0, startKg: 66.22, goalKg: 75.0, goalDate: '2027-06-14', heightCm: 175.26,
-      age: 24, sex: 'male', activity: 1.55, proteinPerKg: 2.0, fatPct: 0.25, autoTargets: true, kcal: 2917, carbs: 415, fat: 81 }
+      age: 24, sex: 'male', activity: 1.55, proteinPerKg: 2.0, fatPct: 0.25, autoTargets: true, kcal: 2917, carbs: 415, fat: 81, retinolDays: [1, 3, 5] }
   };
   let db;
   function load() {
@@ -221,6 +221,10 @@
       <button class="row" data-act="tab" data-v="score" style="gap:8px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:8px 14px;color:var(--text)">
         <span class="tiny muted">Score</span><span class="g lime" style="font-weight:700;font-size:16px">${sc}</span></button>
     </div><div class="stack">`;
+    ['am', 'pm'].forEach(k => {
+      const di = dryInfo(c.d, k);
+      if (di) html += `<button class="msg ok" style="text-align:left;color:var(--text);width:100%" data-act="skinopen" data-v="${k}"><b class="lime">${di.left ? 'Minoxidil drying' : 'Minoxidil is dry. Beard oil now.'}</b>${di.left ? `Beard oil in <span class="g" id="drybanner" data-t="${di.ready}">${dur(di.left / 1000)}</span> (${clockOf(di.ready)}–${clockOf(di.latest)}).` : `Best by ${clockOf(di.latest)}. Tap to finish.`}</button>`;
+    });
     if (db.owed.length) {
       html += `<div class="msg bad"><b class="orange">You owe: ${db.owed.map(o => esc(o.title)).join(', ')}</b>Due at the Saturday 10:00 AM make-up block.</div>`;
     }
@@ -242,6 +246,7 @@
           <div class="row" style="gap:8px"><button class="btn chip" data-act="apps" data-v="-1" aria-label="Remove one">−1</button><button class="btn chip" data-act="apps" data-v="1">+1 sent</button></div></div>
           <div class="bar"><i style="width:${pct(c.d.apps, 15)}%"></i></div></div>`;
       }
+      if (b.skin && !c.d.skin[b.skin]) html += `<button class="btn chip" style="width:100%" data-act="skinopen" data-v="${b.skin}">${b.skin === 'am' ? '☀️ Start morning skincare' : '🌙 Start night skincare'}</button>`;
       if (fl) {
         html += `<div class="msg ${fl.kind}"><b class="${fl.kind === 'ok' ? 'lime' : 'orange'}">${esc(fl.title)}</b><span style="color:var(--soft)">${esc(fl.text)}</span></div>
           <button class="btn ghost" data-act="undo" data-id="${b.id}">Undo</button>`;
@@ -322,7 +327,9 @@
     });
     [['am', 'AM skincare'], ['pm', 'PM skincare']].forEach(([k, n]) => {
       const on = d.skin[k];
-      html += `<button class="chk" data-act="skin" data-v="${k}"><span class="box ${on ? 'on' : ''}"></span><span style="flex:1;font-size:14px;color:${on ? '#8A8F98' : 'var(--text)'}">${n}</span><span class="tiny" style="color:${on ? 'var(--dim)' : 'var(--orange)'}">${on ? 'done' : 'due'}</span></button>`;
+      const prog = (d.skinStep && d.skinStep[k]) || 0, tot = skinSteps(k, c.key).length;
+      html += `<div class="row" style="border-top:1px solid #1F2227"><button class="chk" style="border:0;flex:1" data-act="skinopen" data-v="${k}"><span class="box ${on ? 'on' : ''}"></span><span style="flex:1;font-size:14px;color:${on ? '#8A8F98' : 'var(--text)'}">${n}${k === 'pm' && retinolTonight(c.key) ? ' · retinol night' : ''}</span><span class="tiny" style="color:${on ? 'var(--dim)' : 'var(--orange)'}">${on ? 'done' : prog ? 'step ' + (prog + 1) + ' of ' + tot : 'start ›'}</span></button>
+        <button class="btn ghost" style="height:36px;padding:0 8px" data-act="skin" data-v="${k}" aria-label="Mark ${n} ${on ? 'not done' : 'done'} without the guide">${on ? 'Undo' : '✓'}</button></div>`;
     });
     if (d.foods.length) {
       html += `<div class="label" style="margin-top:12px">LOGGED</div>`;
@@ -433,6 +440,8 @@
       <div class="field"><label>Energy today</label><div class="seg" style="grid-template-columns:repeat(5,1fr)" id="f-en">${[1, 2, 3, 4, 5].map(n => `<button data-act="energy" data-v="${n}" class="${rv.energy === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
       <div class="field"><label for="f-nt">What went wrong or right? One line.</label><input class="inp" id="f-nt" value="${esc(rv.note || '')}"></div>
       <div class="row"><button class="btn" style="flex:1" data-act="close">Cancel</button><button class="btn primary" style="flex:1" data-act="savereview">Save</button></div></div>`;
+    } else if (kind === 'skin') {
+      h = skinSheet();
     } else if (kind === 'settings') {
       h = `<h2 style="margin:0 0 12px">Settings</h2><div class="stack">
       <div class="card stack" style="gap:8px"><span class="label">REMINDERS · PHONE + APPLE WATCH</span>
@@ -456,6 +465,7 @@
         <div class="field"><label for="s-s">Start weight (kg)</label><input class="inp" id="s-s" type="number" step="0.01" value="${st.startKg}"></div>
         <div class="field"><label for="s-d">Goal date</label><input class="inp" id="s-d" type="date" value="${st.goalDate}"></div>
       </div>
+      <div class="field"><label>Retinol nights</label><div class="seg" style="grid-template-columns:repeat(7,1fr)" id="s-ret">${[0, 1, 2, 3, 4, 5, 6].map(n => `<button type="button" data-act="retday" data-v="${n}" class="${(st.retinolDays || [1, 3, 5]).indexOf(n) >= 0 ? 'on' : ''}">${WD[n][0]}</button>`).join('')}</div></div>
       <button class="btn primary" data-act="savesettings">Save settings</button>
       <button class="btn" data-act="restart">Start tracking from today</button>
       <span class="tiny muted" style="margin-top:-6px">Scores, streaks and the verdict count from ${fmtDay(S.fromKey(startKey()))}. Earlier days are kept but never shown as missed.</span>
@@ -479,6 +489,88 @@
     else h += `<span class="tiny muted">Manual targets.</span>`;
     return h + `</div>`;
   }
+
+  // ---------- skincare guide ----------
+  // Zones: FACE (cleanse), BEARD AREA (cheeks + chin), HANDS, SCALP, UPPER FACE, WAIT, BEARD OIL.
+  const SKIN = {
+    am: {
+      title: '☀️ Morning routine',
+      line: 'Clean Men Make Coffee, Never Skip Sunscreen. Wait… Beard.',
+      key: ['Cleanse', 'Minoxidil beard', 'Minoxidil scalp', 'Vitamin C', 'Niacinamide', 'Snail mucin', 'SPF', 'Wait', 'Beard oil'],
+      steps: [
+        { z: 'FACE', t: 'Cleanse', d: 'Cleanse your face and pat it completely dry.' },
+        { z: 'CHEEKS + CHIN', t: 'Minoxidil, beard area', d: 'About 0.5 mL on the cheeks and chin.', then: 'Wash your hands now.' },
+        { z: 'SCALP', t: 'Minoxidil, scalp', d: '1 mL on a dry scalp.' },
+        { z: 'UPPER FACE', t: 'Vitamin C', d: 'Upper face only.' },
+        { z: 'UPPER FACE', t: 'Niacinamide', d: 'Upper face only.' },
+        { z: 'UPPER FACE', t: 'Snail mucin', d: 'Upper face only.' },
+        { z: 'UPPER FACE', t: 'SPF', d: 'Upper face only. Always the last thing on your face in the morning.' },
+        { z: 'WAIT', t: 'Let minoxidil dry', d: 'Wait 30–60 minutes. Coach starts a timer. Get dressed, eat breakfast, start work.', wait: true },
+        { z: 'CHEEKS + CHIN', t: 'Beard oil', d: 'Beard oil on the cheeks and chin, only on dry minoxidil.' }
+      ]
+    },
+    pm: {
+      title: '🌙 Night routine',
+      line: 'Clean Men Make Rotis, Snacks, Meals. Wait… Beard.',
+      key: ['Cleanse', 'Minoxidil beard', 'Minoxidil scalp', 'Retinol*', 'Snail mucin', 'Moisturizer', 'Wait', 'Beard oil'],
+      steps: [
+        { z: 'FACE', t: 'Cleanse', d: 'Cleanse your face and pat it completely dry.' },
+        { z: 'CHEEKS + CHIN', t: 'Minoxidil, beard area', d: 'About 0.5 mL on the cheeks and chin.', then: 'Wash your hands now.' },
+        { z: 'SCALP', t: 'Minoxidil, scalp', d: '1 mL. At least 2 hours before bed.', bedCheck: true },
+        { z: 'UPPER FACE', t: 'Retinol', d: 'Upper face only.', retinol: true },
+        { z: 'UPPER FACE', t: 'Snail mucin', d: 'Upper face only.' },
+        { z: 'UPPER FACE', t: 'Moisturizer', d: 'Upper face only.' },
+        { z: 'WAIT', t: 'Let minoxidil dry', d: 'Wait 30–60 minutes. Coach starts a timer.', wait: true },
+        { z: 'CHEEKS + CHIN', t: 'Beard oil', d: 'Beard oil on the cheeks and chin, only on dry minoxidil.' }
+      ]
+    }
+  };
+  const ZONE_COLOR = { 'FACE': '#7CC4FF', 'CHEEKS + CHIN': '#FF9F5A', 'SCALP': '#C9A7FF', 'UPPER FACE': '#C8F25A', 'WAIT': '#9CA1AA' };
+  let skinFlow = null; // { kind, i }
+  function retinolTonight(key) { return (db.settings.retinolDays || [1, 3, 5]).indexOf(S.fromKey(key).getDay()) >= 0; }
+  function skinSteps(kind, key) { return SKIN[kind].steps.filter(st => !(st.retinol && !retinolTonight(key))); }
+  function bedAfter(key, now) {
+    const bl = S.blocksFor(S.fromKey(key)); const m = nowMin(key, now);
+    const sl = bl.filter(b => b.kind === 'sleep' && b.start > m && b.start > 18 * 60)[0];
+    return sl ? sl.start - m : null;
+  }
+  function dryInfo(d, kind) {
+    const t0 = d.dry && d.dry[kind]; if (!t0 || d.skin[kind]) return null;
+    const ready = t0 + 30 * 60000, latest = t0 + 60 * 60000, now = Date.now();
+    return { t0, ready, latest, now, left: Math.max(0, ready - now) };
+  }
+  function clockOf(ms) { const d = new Date(ms); return S.fmtMin(d.getHours() * 60 + d.getMinutes()); }
+  function skinSheet() {
+    const c = ctx(); const k = skinFlow.kind; const R = SKIN[k]; const steps = skinSteps(k, c.key);
+    const i = Math.min(skinFlow.i, steps.length - 1); const st = steps[i];
+    const col = ZONE_COLOR[st.z] || 'var(--lime)';
+    let h = `<div class="row between" style="margin-bottom:6px"><h2 style="margin:0">${R.title}</h2><span class="small muted">${i + 1} / ${steps.length}</span></div>
+      <p class="small" style="margin:0 0 12px;color:var(--soft);font-style:italic">"${esc(R.line)}"</p>
+      <div class="row" style="gap:4px;margin-bottom:14px">${steps.map((x, j) => `<span style="flex:1;height:6px;border-radius:9px;background:${j < i ? 'var(--lime)' : j === i ? col : 'var(--chip)'}"></span>`).join('')}</div>
+      <div class="card stack" style="gap:10px;border-color:${col}">
+        <span class="label" style="color:${col}">${st.z}</span>
+        <h1 class="hero" style="font-size:30px">${esc(st.t)}</h1>
+        <p style="margin:0;font-size:16px;line-height:1.45;color:var(--soft)">${esc(st.d)}</p>`;
+    if (st.then) h += `<div class="msg bad" style="padding:10px 12px"><b class="orange" style="margin:0">${esc(st.then)}</b></div>`;
+    if (k === 'pm' && i === steps.findIndex(x => x.t === 'Snail mucin') && !retinolTonight(c.key)) h += `<span class="tiny muted">No retinol tonight, so it's skipped. Retinol nights: ${retinolNames()}.</span>`;
+    if (st.bedCheck) {
+      const mins = bedAfter(c.key, c.now);
+      if (mins !== null) h += `<span class="small ${mins >= 120 ? 'lime' : 'orange'}">${mins >= 120 ? '✓ ' : ''}Bed at ${S.fmtMin(nowMin(c.key, c.now) + mins)}, ${inWords(mins)} from now${mins >= 120 ? '.' : '. Less than 2 hours, so skip the scalp tonight or go to bed later.'}</span>`;
+    }
+    if (st.wait) {
+      const di = dryInfo(c.d, k);
+      if (di) h += `<div class="clock" id="dryclock" data-t="${di.ready}" style="font-size:44px">${dur(di.left / 1000)}</div><span class="small muted">Beard oil from ${clockOf(di.ready)}, best by ${clockOf(di.latest)}. You can close this. Coach shows the timer on the Now screen.</span>`;
+    }
+    h += `</div>`;
+    const last = i === steps.length - 1;
+    h += `<div class="row" style="margin-top:14px">
+      <button class="btn" style="flex:1" data-act="skback" ${i === 0 ? 'disabled' : ''}>Back</button>
+      <button class="btn primary" style="flex:2" data-act="sknext">${last ? 'Done · routine complete' : st.wait ? (dryInfo(c.d, k) ? 'Minoxidil is dry → Beard oil' : 'Start drying timer') : 'Done → Next'}</button></div>
+      <details style="margin-top:14px"><summary class="small muted">Full order (cheat sheet)</summary><ol class="small" style="color:var(--soft);line-height:1.7;padding-left:20px">${steps.map(x => `<li>${esc(x.t)} <span class="tiny muted">${x.z}</span></li>`).join('')}</ol></details>
+      <button class="btn ghost" style="width:100%" data-act="close">Close (keeps your place)</button>`;
+    return h;
+  }
+  function retinolNames() { return (db.settings.retinolDays || [1, 3, 5]).map(n => WD[n]).join(', '); }
   // ---------- food logging ----------
   let meal = { tab: 'type', text: '', items: [], pick: -1, q: '', rc: { name: '', serving: 'bowl', n: '4', text: '' }, rcItems: [] };
   let foodsLoading = null;
@@ -588,6 +680,7 @@
     const q = document.getElementById('f-mq'); if (q) meal.q = q.value;
     const rn = document.getElementById('rc-n'); if (rn) { meal.rc = { name: rn.value, serving: val('rc-s') || 'serving', n: val('rc-c') || '1', text: val('rc-t') }; }
   }
+  function saveSkin(d) { d.skinStep = d.skinStep || {}; d.skinStep[skinFlow.kind] = skinFlow.i; save(); }
   function closeSheet() { $sheet.innerHTML = ''; }
   function alertBox(t) { $sheet.innerHTML = `<div class="sheet-bg" data-act="bgclose"><div class="sheet"><p>${esc(t)}</p><button class="btn primary" style="width:100%" data-act="close">OK</button></div></div>`; }
   const val = id => { const e = document.getElementById(id); return e ? e.value : ''; };
@@ -672,7 +765,7 @@
         save(); meal.rcItems = []; meal.tab = 'my'; openSheet('meal'); return;
       }
       case 'sheet': reviewEnergy = c.d.review ? c.d.review.energy : 3; openSheet(v); return;
-      case 'close': closeSheet(); return;
+      case 'close': closeSheet(); break;
       case 'savedump': { const x = val('f-dump').trim(); if (x) { db.dumps.push({ t: Date.now(), text: x }); save(); } closeSheet(); break; }
       case 'deldump': db.dumps.splice(Number(v), 1); save(); openSheet('dump'); return;
       case 'saveweight': {
@@ -689,7 +782,19 @@
           autoTargets: val('s-auto') !== '0', kcal: num('s-k') || 2917, carbs: num('s-cb') || 415, fat: num('s-ft') || 81 });
         save(); closeSheet(); break;
       }
+      case 'retday': { const n = Number(v); const r = (db.settings.retinolDays || [1, 3, 5]).slice(); const i = r.indexOf(n); if (i >= 0) r.splice(i, 1); else r.push(n); db.settings.retinolDays = r.sort(); save(); t.classList.toggle('on'); return; }
       case 'restart': db.startDay = c.key; save(); closeSheet(); break;
+      case 'skinopen': { const d = c.d; skinFlow = { kind: v, i: (d.skinStep && d.skinStep[v]) || 0 }; if (d.skin[v]) skinFlow.i = 0; openSheet('skin'); return; }
+      case 'skback': skinFlow.i = Math.max(0, skinFlow.i - 1); saveSkin(c.d); openSheet('skin'); return;
+      case 'sknext': {
+        const d = c.d, k = skinFlow.kind, steps = skinSteps(k, c.key), st = steps[skinFlow.i];
+        if (st.wait && !dryInfo(d, k)) { d.dry = d.dry || {}; d.dry[k] = Date.now(); saveSkin(d); openSheet('skin'); return; }
+        if (skinFlow.i >= steps.length - 1) {
+          d.skin[k] = true; if (d.dry) delete d.dry[k]; if (d.skinStep) delete d.skinStep[k]; save(); closeSheet();
+          flash = null; break;
+        }
+        skinFlow.i++; saveSkin(d); openSheet('skin'); return;
+      }
       case 'export': {
         const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'coach-backup-' + c.key + '.json'; a.click(); return;
@@ -710,6 +815,7 @@
   // live clock: tick every second, re-render when a block boundary passes
   let lastBlockSig = '';
   setInterval(() => {
+    document.querySelectorAll('#dryclock,#drybanner').forEach(el => { el.textContent = dur(Math.max(0, Number(el.dataset.t) - Date.now()) / 1000); });
     if ($sheet.innerHTML) return;
     const c = ctx();
     const sig = c.key + '|' + (c.cur ? c.cur.id : '-');
