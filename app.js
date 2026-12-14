@@ -1,0 +1,517 @@
+/* Coach — strict personal time coach. All data stays on the phone (localStorage). */
+(function () {
+  'use strict';
+  const S = window.CoachSchedule;
+  const KEY = 'coach.v1';
+  const $app = document.getElementById('app');
+  const $sheet = document.getElementById('sheet');
+
+  // ---------- storage ----------
+  const DEFAULTS = {
+    v: 1,
+    firstDay: null,
+    days: {},
+    weights: [],            // [{date, kg}]
+    dumps: [],              // [{t, text}]
+    owed: [],               // [{title, from, kind}]
+    settings: { protein: 132, fiber: 38, water: 3.0, startKg: 66.22, goalKg: 75.0, goalDate: '2027-06-14', heightCm: 175.26 }
+  };
+  let db;
+  function load() {
+    try { db = JSON.parse(localStorage.getItem(KEY)) || null; } catch (e) { db = null; }
+    if (!db) db = JSON.parse(JSON.stringify(DEFAULTS));
+    db.settings = Object.assign({}, DEFAULTS.settings, db.settings || {});
+    ['days', 'weights', 'dumps', 'owed'].forEach(k => { if (!db[k]) db[k] = JSON.parse(JSON.stringify(DEFAULTS[k])); });
+  }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { /* storage full or blocked */ } }
+  function day(key) {
+    if (!db.days[key]) db.days[key] = { st: {}, at: {}, apps: 0, water: 0, protein: 0, fiber: 0, meals: [], foods: [], skin: { am: false, pm: false }, review: null };
+    if (!db.firstDay || key < db.firstDay) db.firstDay = key;
+    return db.days[key];
+  }
+
+  // ---------- helpers ----------
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const r2 = n => (Math.round(n * 100) / 100).toFixed(2);
+  const pct = (a, b) => Math.max(0, Math.min(100, Math.round(a / b * 100)));
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const fmtDay = d => WD[d.getDay()] + ', ' + MON[d.getMonth()] + ' ' + d.getDate();
+  function nowMin(key, now) {
+    const base = S.fromKey(key).getTime();
+    return Math.floor((now.getTime() - base) / 60000);
+  }
+  function dur(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    return h ? h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') : String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+  function inWords(min) { const h = Math.floor(min / 60), m = min % 60; return h ? h + ' h ' + String(m).padStart(2, '0') + ' m' : m + ' min'; }
+
+  // ---------- coach voice ----------
+  const PUSH = {
+    apps: 'Resumes are ready in your folder. Phone down, no charts, no Reels until all 15 are sent.',
+    gym: '75 minutes. Progressive overload. Phone only for the rest timer.',
+    meal: 'Eat now, not later. Protein first, then log it. 10 seconds.',
+    sleep: 'Lights off. Phone face down across the room. Muscle is built while you sleep.',
+    trade: 'Trade your plan, not your mood. Hard stop at 1:30 AM. No "one more trade".',
+    work: 'Office mode. Deep work. No side projects, no charts.',
+    routine: 'Just do it. It takes less time than thinking about it.',
+    project: 'One project only this block. Finish one small thing.',
+    free: 'You earned this. Enjoy it without guilt.'
+  };
+  const SKIP = {
+    apps: 'Moved to the Saturday 10:00 AM make-up block. You still owe 15.',
+    gym: 'That costs you 15 points and your streak. Tomorrow at 5:30 PM, no excuses.',
+    sleep: 'Cutting sleep is how bad days start. Logged.',
+    trade: 'No trading tonight. Good call. Take the extra sleep.',
+    meal: 'Skipping meals won\'t get you to 75 kg. Eat something with protein now.',
+    work: 'Logged.',
+    routine: 'Skipped. Logged. The next block starts on time.',
+    project: 'Skipped. Logged. Don\'t let it become a habit.',
+    free: 'Fine.'
+  };
+
+  // ---------- scoring ----------
+  function stopOnTime(key, d) {
+    const at = d.at && d.at.trade; if (!at || d.st.trade !== 'done') return false;
+    return nowMin(key, new Date(at)) <= S.STOP + 10;
+  }
+  function habitMet(key) {
+    const d = db.days[key]; const h = S.habitsFor(S.fromKey(key));
+    if (!d) return null;
+    return {
+      gym: h.gym ? d.st.gym === 'done' : null,
+      apps: d.apps >= 15,
+      skin: d.skin.am && d.skin.pm,
+      stop: h.stop ? stopOnTime(key, d) : null,
+      sleep: d.review && typeof d.review.sleepH === 'number' ? d.review.sleepH >= 7 : false
+    };
+  }
+  function score(key) {
+    const d = db.days[key]; if (!d) return 0;
+    const dt = S.fromKey(key), bl = S.blocksFor(dt), h = S.habitsFor(dt), st = db.settings;
+    const counted = bl.filter(b => b.kind !== 'sleep');
+    const doneN = counted.filter(b => d.st[b.id] === 'done').length;
+    let s = doneN / counted.length * 30;
+    s += Math.min(d.apps, 15) / 15 * 20;
+    s += h.gym ? (d.st.gym === 'done' ? 15 : 0) : 15;
+    s += Math.min(d.protein / st.protein, 1) * 10;
+    s += Math.min(d.fiber / st.fiber, 1) * 5;
+    s += Math.min(d.water / st.water, 1) * 5;
+    s += ((d.skin.am ? 1 : 0) + (d.skin.pm ? 1 : 0)) / 2 * 5;
+    s += h.stop ? (stopOnTime(key, d) ? 10 : 0) : 10;
+    return Math.round(s);
+  }
+  const HABITS = [['gym', 'Gym'], ['apps', '15 job apps'], ['skin', 'Skincare 2x'], ['stop', 'Stop 1:30'], ['sleep', 'Sleep 7 h']];
+  function streak(hab, todayKey) {
+    let n = 0, cur = S.fromKey(todayKey);
+    const todayMet = habitMet(todayKey);
+    if (!(todayMet && todayMet[hab] === true)) cur = S.addDays(cur, -1);
+    for (let i = 0; i < 400; i++) {
+      const k = S.dateKey(cur);
+      if (!db.firstDay || k < db.firstDay) break;
+      const m = habitMet(k);
+      if (!m) break;
+      if (m[hab] === null) { cur = S.addDays(cur, -1); continue; }
+      if (m[hab]) { n++; cur = S.addDays(cur, -1); } else break;
+    }
+    return n;
+  }
+  function skipsThisWeek(todayKey) {
+    let n = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = db.days[S.dateKey(S.addDays(S.fromKey(todayKey), -i))];
+      if (d) n += Object.values(d.st).filter(v => v === 'skipped').length;
+    }
+    return n;
+  }
+
+  // ---------- state ----------
+  let tab = 'now';
+  let todayOffset = 0;
+  let flash = null; // {kind:'ok'|'bad', title, text, key, id}
+
+  function ctx() {
+    const now = new Date();
+    const key = S.appDayKey(now);
+    const dt = S.fromKey(key);
+    const blocks = S.blocksFor(dt);
+    const m = nowMin(key, now);
+    const d = day(key);
+    let cur = blocks.find(b => m >= b.start && m < b.end) || null;
+    const next = blocks.find(b => b.start > m && !d.st[b.id]) || null;
+    return { now, key, dt, blocks, m, d, cur, next };
+  }
+
+  function mark(key, id, status) {
+    const d = day(key);
+    const bl = S.blocksFor(S.fromKey(key)).find(b => b.id === id);
+    if (!status) { delete d.st[id]; delete d.at[id]; save(); return; }
+    d.st[id] = status; d.at[id] = Date.now();
+    if (status === 'done' && bl) {
+      if (bl.skin) d.skin[bl.skin] = true;
+      if (bl.meal && d.meals.indexOf(bl.meal) < 0) d.meals.push(bl.meal);
+      if (bl.kind === 'apps') d.apps = Math.max(d.apps, 15);
+      if (id === 'makeup') db.owed = [];
+    }
+    if (status === 'skipped' && bl && bl.kind === 'apps') {
+      const sent = d.apps; db.owed.push({ title: (15 - Math.min(15, sent)) + ' job applications', from: key, kind: 'apps' });
+    }
+    save();
+  }
+
+  // ---------- views ----------
+  function viewNow() {
+    const c = ctx();
+    const st = c.d.st;
+    const sc = score(c.key);
+    let b = c.cur;
+    let early = false;
+    const flashed = flash && flash.key === c.key ? c.blocks.find(x => x.id === flash.id) : null;
+    if (flashed) b = flashed;
+    else if (!b || st[b.id]) { b = c.next; early = true; }
+    let html = `
+    <div class="row between" style="margin-bottom:16px">
+      <div class="col"><span class="g" style="font-weight:700;font-size:22px;letter-spacing:-.5px">Coach</span><span class="small muted">${fmtDay(c.dt)}</span></div>
+      <button class="row" data-act="tab" data-v="score" style="gap:8px;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:8px 14px;color:var(--text)">
+        <span class="tiny muted">Score</span><span class="g lime" style="font-weight:700;font-size:16px">${sc}</span></button>
+    </div><div class="stack">`;
+    if (db.owed.length) {
+      html += `<div class="msg bad"><b class="orange">You owe: ${db.owed.map(o => esc(o.title)).join(', ')}</b>Due at the Saturday 10:00 AM make-up block.</div>`;
+    }
+    if (!b) {
+      html += `<div class="card stack"><span class="label lime">DAY COMPLETE</span><h1 class="hero">Nothing left today.</h1><p class="muted" style="margin:0">Score ${sc}. Sleep. Tomorrow starts at the first block.</p></div>`;
+    } else {
+      const idx = c.blocks.indexOf(b) + 1;
+      const startsIn = (b.start - c.m) * 60 - c.now.getSeconds();
+      const leftSec = (b.end - c.m) * 60 - c.now.getSeconds();
+      const isApps = b.kind === 'apps';
+      const owedHere = b.id === 'makeup' && db.owed.length;
+      const fl = flash && flash.key === c.key && flash.id === b.id ? flash : null;
+      html += `<div class="card stack">
+        <div class="row between"><span class="label lime">${early ? 'UP NEXT' : 'NOW'} · ${S.fmtMin(b.start)}–${S.fmtMin(b.end)}</span><span class="tiny muted">Block ${idx} of ${c.blocks.length}</span></div>
+        <h1 class="hero">${esc(owedHere ? 'Make-up: ' + db.owed.map(o => o.title).join(', ') : b.title)}</h1>
+        <div class="row" style="align-items:baseline;gap:8px"><span class="clock" id="clock" data-t="${c.now.getTime() + (early ? startsIn : leftSec) * 1000}">${early ? dur(startsIn) : dur(leftSec)}</span><span class="small muted">${early ? 'until start' : 'left'}</span></div>`;
+      if (isApps) {
+        html += `<div class="stack" style="gap:8px"><div class="row between"><span class="small" style="color:var(--soft)"><b style="color:var(--text)">${c.d.apps}</b> / 15 sent</span>
+          <div class="row" style="gap:8px"><button class="btn chip" data-act="apps" data-v="-1" aria-label="Remove one">−1</button><button class="btn chip" data-act="apps" data-v="1">+1 sent</button></div></div>
+          <div class="bar"><i style="width:${pct(c.d.apps, 15)}%"></i></div></div>`;
+      }
+      if (fl) {
+        html += `<div class="msg ${fl.kind}"><b class="${fl.kind === 'ok' ? 'lime' : 'orange'}">${esc(fl.title)}</b><span style="color:var(--soft)">${esc(fl.text)}</span></div>
+          <button class="btn ghost" data-act="undo" data-id="${b.id}">Undo</button>`;
+      } else {
+        html += `<p style="margin:0;font-size:14px;line-height:1.45;color:var(--soft)">${early ? 'Ahead of schedule? Start it now.' : PUSH[b.kind] || ''}</p>
+          <div class="row"><button class="btn primary" style="flex:1" data-act="done" data-id="${b.id}">Done</button><button class="btn" style="flex:1" data-act="skip" data-id="${b.id}">Skip</button></div>`;
+      }
+      html += `</div>`;
+      const after = c.blocks.filter(x => x.start > b.start && !st[x.id])[0];
+      if (after) {
+        html += `<div class="card row" style="padding:14px 16px;gap:14px"><div class="col" style="flex:1;gap:2px"><span class="tiny muted">NEXT · ${S.fmtMin(after.start)}</span><span style="font-weight:600">${esc(after.title)}</span></div><span class="small muted">in ${inWords(Math.max(0, after.start - c.m))}</span></div>`;
+      }
+    }
+    html += `<div class="row"><button class="btn tile" data-act="sheet" data-v="dump">Brain dump</button><button class="btn tile" data-act="sheet" data-v="meal">Log meal</button></div>
+      <button class="btn ghost" data-act="sheet" data-v="settings">Settings · reminders · backup</button></div>`;
+    return html;
+  }
+
+  function viewToday() {
+    const base = S.appDayKey(new Date());
+    const dt = S.addDays(S.fromKey(base), todayOffset);
+    const key = S.dateKey(dt);
+    const d = db.days[key] || { st: {} };
+    const bl = S.blocksFor(dt);
+    const isToday = todayOffset === 0;
+    const m = isToday ? nowMin(key, new Date()) : -1;
+    const done = bl.filter(b => d.st[b.id] === 'done').length;
+    let html = `<div class="row between" style="margin-bottom:14px;align-items:flex-end">
+      <div class="col"><h1 style="margin:0;font-size:28px;letter-spacing:-.8px">${isToday ? 'Today' : fmtDay(dt)}</h1><span class="small muted">${done} of ${bl.length} blocks done${S.hasMarketNight(dt) ? '' : ' · no market tonight'}</span></div>
+      <div class="col" style="align-items:flex-end"><span class="tiny muted">Sleep planned</span><span class="g lime" style="font-weight:700">${inWords(S.sleepPlanned(bl))}</span></div></div>
+      <div class="row" style="margin-bottom:12px"><button class="btn chip" style="flex:1" data-act="dayoff" data-v="-1">‹ Prev</button><button class="btn chip" style="flex:1" data-act="dayoff" data-v="0">Today</button><button class="btn chip" style="flex:1" data-act="dayoff" data-v="1">Next ›</button></div>
+      <div class="col" style="gap:4px">`;
+    bl.forEach(b => {
+      const s = d.st[b.id];
+      const isNow = isToday && m >= b.start && m < b.end && !s;
+      const cls = s === 'done' ? 'done' : s === 'skipped' ? 'skipped' : isNow ? 'now' : '';
+      const tag = s === 'done' ? 'DONE' : s === 'skipped' ? 'SKIPPED' : isNow ? 'NOW' : '';
+      html += `<button class="blk ${cls}" data-act="cycle" data-key="${key}" data-id="${b.id}"><span class="t">${S.fmtMin(b.start)}</span><span class="n">${esc(b.title)}</span><span class="s">${tag}</span></button>`;
+    });
+    html += `</div><p class="tiny muted" style="margin-top:12px">Tap a block to mark it done, tap again for skipped, again to clear.</p>`;
+    return html;
+  }
+
+  function weightNow() { return db.weights.length ? db.weights[db.weights.length - 1].kg : db.settings.startKg; }
+  function viewBody() {
+    const c = ctx(), d = c.d, st = db.settings;
+    const kg = weightNow(), lb = kg / 0.45359237;
+    const toGo = st.goalKg - kg;
+    const goal = S.fromKey(st.goalDate);
+    const weeksLeft = Math.max(0.1, (goal - S.fromKey(c.key)) / (7 * 864e5));
+    const perWeek = toGo / weeksLeft;
+    const prog = pct(kg - st.startKg, st.goalKg - st.startKg);
+    const planned = c.blocks.filter(b => b.meal).map(b => [b.meal, b]);
+    let html = `<div class="col" style="margin-bottom:14px"><h1 style="margin:0;font-size:28px;letter-spacing:-.8px">Food &amp; body</h1><span class="small muted">Goal ${r2(st.goalKg)} kg by ${fmtDay(goal)}</span></div><div class="stack">
+    <div class="card stack" style="gap:10px">
+      <div class="row between" style="align-items:baseline"><div class="row" style="align-items:baseline;gap:6px"><span class="g" style="font-weight:700;font-size:34px;letter-spacing:-1px">${r2(kg)}</span><span class="small muted">kg · ${lb.toFixed(1)} lb</span></div>
+      <span class="small lime" style="font-weight:600">${toGo > 0 ? r2(toGo) + ' kg to go' : 'Goal reached'}</span></div>
+      <div class="bar"><i style="width:${prog}%"></i></div>
+      <div class="row between tiny muted"><span>Needed: ${toGo > 0 ? r2(perWeek) : '0.00'} kg / week</span><button class="btn chip" style="height:36px;font-size:13px" data-act="sheet" data-v="weight">+ Weigh-in</button></div>
+    </div>
+    <div class="card stack" style="gap:12px">
+      ${macro('Protein', d.protein, st.protein, 'g')}
+      ${macro('Fiber', d.fiber, st.fiber, 'g')}
+      <div class="row"><div style="flex:1">${macro('Water', d.water, st.water, 'L', true)}</div><button class="btn chip" data-act="water">+0.25 L</button></div>
+    </div>
+    <div class="card" style="padding:12px 18px">
+      <div class="row between" style="height:36px"><span class="label">MEALS &amp; SKINCARE</span><button class="btn primary" style="height:34px;border-radius:10px;font-size:13px;padding:0 12px" data-act="sheet" data-v="meal">+ Log meal</button></div>`;
+    planned.forEach(([name, b]) => {
+      const on = d.meals.indexOf(name) >= 0;
+      html += `<button class="chk" data-act="meal" data-v="${esc(name)}"><span class="box ${on ? 'on' : ''}"></span><span style="flex:1;font-size:14px;color:${on ? '#8A8F98' : 'var(--text)'}">${esc(name)}</span><span class="tiny" style="color:${on ? 'var(--dim)' : 'var(--orange)'}">${on ? 'done' : S.fmtMin(b.start)}</span></button>`;
+    });
+    [['am', 'AM skincare'], ['pm', 'PM skincare']].forEach(([k, n]) => {
+      const on = d.skin[k];
+      html += `<button class="chk" data-act="skin" data-v="${k}"><span class="box ${on ? 'on' : ''}"></span><span style="flex:1;font-size:14px;color:${on ? '#8A8F98' : 'var(--text)'}">${n}</span><span class="tiny" style="color:${on ? 'var(--dim)' : 'var(--orange)'}">${on ? 'done' : 'due'}</span></button>`;
+    });
+    if (d.foods.length) {
+      html += `<div class="label" style="margin-top:12px">LOGGED</div>`;
+      d.foods.forEach((f, i) => { html += `<div class="row between dump"><span>${esc(f.name)}</span><span class="small muted">${f.p} g P · ${f.f} g F <button class="btn ghost" style="height:30px;padding:0 6px" data-act="delfood" data-v="${i}" aria-label="Remove">✕</button></span></div>`; });
+    }
+    html += `</div></div>`;
+    return html;
+  }
+  function macro(name, v, t, unit, two) {
+    return `<div class="col" style="gap:6px"><div class="row between small"><span style="font-weight:600">${name}</span><span style="color:var(--soft)">${two ? r2(v) : Math.round(v)} / ${two ? r2(t) : t} ${unit}</span></div><div class="bar"><i style="width:${pct(v, t)}%;${name === 'Water' ? 'background:var(--blue)' : ''}"></i></div></div>`;
+  }
+
+  function viewScore() {
+    const c = ctx();
+    const sc = score(c.key);
+    const yk = S.dateKey(S.addDays(c.dt, -1));
+    const ys = db.days[yk] ? score(yk) : null;
+    let html = `<div class="row between" style="margin-bottom:14px;align-items:flex-end"><div class="col"><h1 style="margin:0;font-size:28px;letter-spacing:-.8px">Score</h1><span class="small muted">Today so far${ys !== null ? ' · yesterday ' + ys : ''}</span></div>
+      <div class="row" style="align-items:baseline;gap:4px"><span class="g lime" style="font-weight:700;font-size:48px;letter-spacing:-2px">${sc}</span><span class="muted">/100</span></div></div><div class="stack">
+      <div class="grid2">`;
+    [['gym', 'Gym streak', 'day'], ['apps', '15 apps streak', 'day'], ['skin', 'Skincare 2x', 'day'], ['stop', 'Stopped at 1:30', 'night']].forEach(([h, label, u]) => {
+      const n = streak(h, c.key);
+      html += `<div class="tile"><div class="v">${n} ${u}${n === 1 ? '' : 's'}</div><div class="small muted">${label}</div></div>`;
+    });
+    html += `</div><div class="card"><div class="week tiny muted"><span style="text-align:left;font-weight:600;letter-spacing:1px">THIS WEEK</span>`;
+    const days = []; for (let i = 6; i >= 0; i--) days.push(S.addDays(c.dt, -i));
+    days.forEach((d, i) => { html += `<span style="${i === 6 ? 'color:var(--lime);font-weight:700' : ''}">${WD[d.getDay()][0]}</span>`; });
+    const misses = {};
+    HABITS.forEach(([h, label]) => {
+      html += `<span class="small" style="text-align:left;color:var(--soft)">${label}</span>`;
+      days.forEach((d, i) => {
+        const k = S.dateKey(d); const m = habitMet(k);
+        let cls = '';
+        if (!db.firstDay || k < db.firstDay) cls = 'na';
+        else if (m && m[h] === null) cls = 'na';
+        else if (m && m[h]) cls = 'met';
+        else if (i < 6) { cls = 'miss'; misses[h] = (misses[h] || 0) + 1; }
+        html += `<span class="cell ${cls}"></span>`;
+      });
+    });
+    html += `</div><div class="row tiny muted" style="gap:14px;margin-top:12px"><span class="row" style="gap:5px"><span class="cell met" style="width:10px;height:10px"></span>Done</span><span class="row" style="gap:5px"><span class="cell miss" style="width:10px;height:10px"></span>Missed</span><span class="row" style="gap:5px"><span class="cell" style="width:10px;height:10px"></span>Not yet</span><span class="row" style="gap:5px"><span class="cell na" style="width:10px;height:10px"></span>Off</span></div></div>`;
+    html += `<div class="msg bad"><b class="orange" style="font-size:12px;letter-spacing:1.2px">COACH VERDICT</b>${esc(verdict(misses, c.key))}</div>`;
+    const rv = c.d.review;
+    html += `<button class="btn primary" data-act="sheet" data-v="review">${rv ? 'Edit review' : 'Start 2-min review'}</button>`;
+    if (rv) html += `<div class="card small" style="color:var(--soft)">Slept ${rv.sleepH} h · energy ${rv.energy}/5${rv.note ? ' · ' + esc(rv.note) : ''}</div>`;
+    html += sleepEnergy(c.dt) + `</div>`;
+    return html;
+  }
+  function verdict(misses, key) {
+    const prior = db.firstDay && db.firstDay < key;
+    if (!prior) return 'Day 1. No history yet. Your score starts counting today, so make it a strong one.';
+    const order = Object.entries(misses).sort((a, b) => b[1] - a[1]);
+    if (!order.length) return 'Clean week so far. Don\'t get comfortable. Same standard tomorrow.';
+    const [h, n] = order[0];
+    const lines = {
+      gym: `Weak spot: gym, missed ${n} time${n > 1 ? 's' : ''} this week. 5:30 PM is not negotiable.`,
+      apps: `Weak spot: job applications, missed ${n} day${n > 1 ? 's' : ''}. 15 a day is the deal. Start at 4:15 sharp.`,
+      skin: `Weak spot: skincare, missed ${n} day${n > 1 ? 's' : ''}. It's 5 minutes. No excuse.`,
+      stop: `Weak spot: you traded past 1:30 AM ${n} night${n > 1 ? 's' : ''}. That is what wrecks the next day. Stop at 1:30 tonight.`,
+      sleep: `Weak spot: under 7 h of sleep on ${n} day${n > 1 ? 's' : ''}. Take sleep block 1 seriously.`
+    };
+    return lines[h];
+  }
+  function sleepEnergy(dt) {
+    const rows = [];
+    for (let i = 6; i >= 0; i--) { const k = S.dateKey(S.addDays(dt, -i)); const r = db.days[k] && db.days[k].review; if (r) rows.push([S.fromKey(k), r]); }
+    if (!rows.length) return '';
+    let h = `<div class="card"><div class="label" style="margin-bottom:10px">SLEEP VS ENERGY</div>`;
+    rows.forEach(([d, r]) => {
+      h += `<div class="row small" style="gap:10px;margin:6px 0"><span style="width:34px" class="muted">${WD[d.getDay()]}</span><div class="bar" style="flex:1"><i style="width:${pct(r.sleepH, 9)}%;background:${r.sleepH >= 7 ? 'var(--lime)' : 'var(--orange)'}"></i></div><span style="width:44px;text-align:right">${r.sleepH} h</span><span style="width:52px;text-align:right" class="muted">E ${r.energy}/5</span></div>`;
+    });
+    return h + `</div>`;
+  }
+
+  // ---------- sheets ----------
+  function openSheet(kind) {
+    const c = ctx(), st = db.settings;
+    let h = '';
+    if (kind === 'dump') {
+      h = `<h2 style="margin:0 0 6px">Brain dump</h2><p class="small muted" style="margin:0 0 12px">Get it out of your head. Park it. Go back to the block.</p>
+      <textarea class="inp" id="f-dump" placeholder="What's looping in your head?"></textarea>
+      <div class="row" style="margin-top:12px"><button class="btn" style="flex:1" data-act="close">Cancel</button><button class="btn primary" style="flex:1" data-act="savedump">Park it</button></div>`;
+      if (db.dumps.length) {
+        h += `<div class="label" style="margin-top:18px">PARKED</div>`;
+        db.dumps.slice().reverse().slice(0, 20).forEach((x, i) => {
+          const d = new Date(x.t);
+          h += `<div class="dump row between" style="align-items:flex-start"><span>${esc(x.text)}<br><span class="tiny muted">${fmtDay(d)} · ${S.fmtMin(d.getHours() * 60 + d.getMinutes())}</span></span><button class="btn ghost" style="height:30px" data-act="deldump" data-v="${db.dumps.length - 1 - i}" aria-label="Delete">✕</button></div>`;
+        });
+      }
+    } else if (kind === 'meal') {
+      h = `<h2 style="margin:0 0 12px">Log meal</h2><div class="stack">
+      <div class="field"><label for="f-mn">What did you eat?</label><input class="inp" id="f-mn" placeholder="e.g. 3 eggs, 2 roti, dal"></div>
+      <div class="grid2"><div class="field"><label for="f-mp">Protein (g)</label><input class="inp" id="f-mp" type="number" inputmode="decimal" min="0"></div>
+      <div class="field"><label for="f-mf">Fiber (g)</label><input class="inp" id="f-mf" type="number" inputmode="decimal" min="0"></div></div>
+      <div class="row"><button class="btn" style="flex:1" data-act="close">Cancel</button><button class="btn primary" style="flex:1" data-act="savemeal">Add</button></div></div>`;
+    } else if (kind === 'weight') {
+      h = `<h2 style="margin:0 0 12px">Weigh-in</h2><p class="small muted" style="margin:0 0 12px">Same time each week: Monday morning, after the bathroom, before food.</p><div class="stack">
+      <div class="grid2"><div class="field"><label for="f-w">Weight</label><input class="inp" id="f-w" type="number" inputmode="decimal" step="0.1"></div>
+      <div class="field"><label for="f-wu">Unit</label><select class="inp" id="f-wu"><option value="lb">lb</option><option value="kg">kg</option></select></div></div>
+      <div class="row"><button class="btn" style="flex:1" data-act="close">Cancel</button><button class="btn primary" style="flex:1" data-act="saveweight">Save</button></div></div>`;
+      if (db.weights.length) {
+        h += `<div class="label" style="margin-top:18px">HISTORY</div>`;
+        db.weights.slice().reverse().forEach(w => { h += `<div class="dump row between"><span>${fmtDay(S.fromKey(w.date))}</span><span>${r2(w.kg)} kg · ${(w.kg / 0.45359237).toFixed(1)} lb</span></div>`; });
+      }
+    } else if (kind === 'review') {
+      const rv = c.d.review || { sleepH: '', energy: 3, note: '' };
+      h = `<h2 style="margin:0 0 6px">2-minute review</h2><p class="small muted" style="margin:0 0 12px">Honest answers only. Apple Watch shows your sleep in the Health app.</p><div class="stack">
+      <div class="field"><label for="f-sl">Total sleep in the last 24 h (hours)</label><input class="inp" id="f-sl" type="number" inputmode="decimal" step="0.25" min="0" max="16" value="${rv.sleepH}"></div>
+      <div class="field"><label>Energy today</label><div class="seg" style="grid-template-columns:repeat(5,1fr)" id="f-en">${[1, 2, 3, 4, 5].map(n => `<button data-act="energy" data-v="${n}" class="${rv.energy === n ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+      <div class="field"><label for="f-nt">What went wrong or right? One line.</label><input class="inp" id="f-nt" value="${esc(rv.note || '')}"></div>
+      <div class="row"><button class="btn" style="flex:1" data-act="close">Cancel</button><button class="btn primary" style="flex:1" data-act="savereview">Save</button></div></div>`;
+    } else if (kind === 'settings') {
+      h = `<h2 style="margin:0 0 12px">Settings</h2><div class="stack">
+      <div class="card stack" style="gap:8px"><span class="label">REMINDERS · PHONE + APPLE WATCH</span>
+        <span class="small" style="color:var(--soft);line-height:1.45">Open the link below in Safari, tap <b>Add All</b>. Every block start then alerts your iPhone and Apple Watch, even when Coach is closed.</span>
+        <a class="btn primary" style="display:flex;align-items:center;justify-content:center;text-decoration:none" href="reminders.ics">Add reminders to Calendar</a></div>
+      <div class="grid2">
+        <div class="field"><label for="s-p">Protein target (g)</label><input class="inp" id="s-p" type="number" value="${st.protein}"></div>
+        <div class="field"><label for="s-f">Fiber target (g)</label><input class="inp" id="s-f" type="number" value="${st.fiber}"></div>
+        <div class="field"><label for="s-w">Water target (L)</label><input class="inp" id="s-w" type="number" step="0.25" value="${st.water}"></div>
+        <div class="field"><label for="s-g">Goal weight (kg)</label><input class="inp" id="s-g" type="number" step="0.1" value="${st.goalKg}"></div>
+        <div class="field"><label for="s-s">Start weight (kg)</label><input class="inp" id="s-s" type="number" step="0.01" value="${st.startKg}"></div>
+        <div class="field"><label for="s-d">Goal date</label><input class="inp" id="s-d" type="date" value="${st.goalDate}"></div>
+      </div>
+      <button class="btn primary" data-act="savesettings">Save settings</button>
+      <div class="row"><button class="btn" style="flex:1" data-act="export">Back up data</button><label class="btn" style="flex:1;display:flex;align-items:center;justify-content:center">Restore<input type="file" accept="application/json" id="f-imp" style="display:none"></label></div>
+      <button class="btn ghost" data-act="close">Close</button></div>`;
+    }
+    $sheet.innerHTML = `<div class="sheet-bg" data-act="bgclose"><div class="sheet" role="dialog" aria-modal="true">${h}</div></div>`;
+    const imp = document.getElementById('f-imp');
+    if (imp) imp.addEventListener('change', e => {
+      const file = e.target.files[0]; if (!file) return;
+      file.text().then(t => { try { const x = JSON.parse(t); if (x && x.days) { try { localStorage.setItem(KEY, JSON.stringify(x)); } catch (er) { /* blocked */ } load(); closeSheet(); render(); } else alertBox('That file is not a Coach backup.'); } catch (err) { alertBox('That file is not a Coach backup.'); } });
+    });
+  }
+  function closeSheet() { $sheet.innerHTML = ''; }
+  function alertBox(t) { $sheet.innerHTML = `<div class="sheet-bg" data-act="bgclose"><div class="sheet"><p>${esc(t)}</p><button class="btn primary" style="width:100%" data-act="close">OK</button></div></div>`; }
+  const val = id => { const e = document.getElementById(id); return e ? e.value : ''; };
+  const num = id => { const v = parseFloat(val(id)); return isFinite(v) ? v : 0; };
+
+  // ---------- actions ----------
+  let reviewEnergy = null;
+  document.addEventListener('click', e => {
+    const t = e.target.closest('[data-act]'); if (!t) return;
+    const act = t.dataset.act, v = t.dataset.v;
+    if (act === 'bgclose') { if (e.target === t) closeSheet(); return; }
+    const c = ctx();
+    switch (act) {
+      case 'tab': setTab(v); return;
+      case 'done': {
+        mark(c.key, t.dataset.id, 'done');
+        const b = c.blocks.find(x => x.id === t.dataset.id);
+        flash = { kind: 'ok', key: c.key, id: t.dataset.id, title: 'Done. Score ' + score(c.key) + '.', text: b && b.kind === 'apps' ? 'Good. Snack and change now. Gym starts 5:30, not 5:35.' : 'Good. Next block starts on time.' };
+        break;
+      }
+      case 'skip': {
+        const b = c.blocks.find(x => x.id === t.dataset.id);
+        mark(c.key, t.dataset.id, 'skipped');
+        const n = skipsThisWeek(c.key);
+        const good = b && b.kind === 'trade';
+        const txt = b && b.kind === 'apps' ? 'Moved to the Saturday 10:00 AM make-up block. You still owe ' + (15 - Math.min(15, c.d.apps)) + '.' : SKIP[b ? b.kind : 'routine'];
+        flash = { kind: good ? 'ok' : 'bad', key: c.key, id: t.dataset.id, title: good ? 'Skipped trading.' : 'Skipped. ' + ordinal(n) + ' skip this week.', text: txt };
+        break;
+      }
+      case 'undo': {
+        const d = day(c.key);
+        if (d.st[t.dataset.id] === 'skipped') db.owed = db.owed.filter(o => !(o.from === c.key && o.kind === 'apps'));
+        mark(c.key, t.dataset.id, null); flash = null; break;
+      }
+      case 'apps': {
+        c.d.apps = Math.max(0, Math.min(15, c.d.apps + Number(v)));
+        if (c.d.apps >= 15) { const ab = c.blocks.find(b => b.kind === 'apps'); if (ab) { mark(c.key, ab.id, 'done'); flash = { kind: 'ok', key: c.key, id: ab.id, title: '15 / 15 sent.', text: 'That\'s the standard. Snack and change, gym at 5:30.' }; } }
+        save(); break;
+      }
+      case 'cycle': {
+        const k = t.dataset.key, id = t.dataset.id, d = day(k);
+        const s = d.st[id];
+        mark(k, id, !s ? 'done' : s === 'done' ? 'skipped' : null);
+        if (s === 'skipped') db.owed = db.owed.filter(o => !(o.from === k && o.kind === 'apps'));
+        save(); break;
+      }
+      case 'dayoff': todayOffset = v === '0' ? 0 : todayOffset + Number(v); break;
+      case 'water': c.d.water = Math.min(c.d.water + 0.25, 10); save(); break;
+      case 'meal': { const i = c.d.meals.indexOf(v); if (i >= 0) c.d.meals.splice(i, 1); else c.d.meals.push(v); save(); break; }
+      case 'skin': c.d.skin[v] = !c.d.skin[v]; save(); break;
+      case 'delfood': { const f = c.d.foods.splice(Number(v), 1)[0]; if (f) { c.d.protein = Math.max(0, c.d.protein - f.p); c.d.fiber = Math.max(0, c.d.fiber - f.f); } save(); break; }
+      case 'sheet': reviewEnergy = c.d.review ? c.d.review.energy : 3; openSheet(v); return;
+      case 'close': closeSheet(); return;
+      case 'savedump': { const x = val('f-dump').trim(); if (x) { db.dumps.push({ t: Date.now(), text: x }); save(); } closeSheet(); break; }
+      case 'deldump': db.dumps.splice(Number(v), 1); save(); openSheet('dump'); return;
+      case 'savemeal': {
+        const name = val('f-mn').trim() || 'Meal', p = num('f-mp'), f = num('f-mf');
+        c.d.foods.push({ name, p, f, t: Date.now() }); c.d.protein += p; c.d.fiber += f; save(); closeSheet(); break;
+      }
+      case 'saveweight': {
+        const w = num('f-w'); if (!w) return;
+        const kg = val('f-wu') === 'lb' ? w * 0.45359237 : w;
+        db.weights = db.weights.filter(x => x.date !== c.key); db.weights.push({ date: c.key, kg: Math.round(kg * 100) / 100 });
+        db.weights.sort((a, b) => a.date < b.date ? -1 : 1); save(); closeSheet(); break;
+      }
+      case 'energy': reviewEnergy = Number(v); document.querySelectorAll('#f-en button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); return;
+      case 'savereview': { c.d.review = { sleepH: num('f-sl'), energy: reviewEnergy || 3, note: val('f-nt').trim() }; save(); closeSheet(); break; }
+      case 'savesettings': {
+        Object.assign(db.settings, { protein: num('s-p') || 132, fiber: num('s-f') || 38, water: num('s-w') || 3, goalKg: num('s-g') || 75, startKg: num('s-s') || 66.22, goalDate: val('s-d') || '2027-06-14' });
+        save(); closeSheet(); break;
+      }
+      case 'export': {
+        const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'coach-backup-' + c.key + '.json'; a.click(); return;
+      }
+    }
+    render();
+  });
+  function ordinal(n) { return n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th'); }
+
+  document.getElementById('nav').addEventListener('click', e => { const b = e.target.closest('button[data-tab]'); if (b) setTab(b.dataset.tab); });
+  function setTab(t) { tab = t; if (t !== 'today') todayOffset = 0; render(); window.scrollTo(0, 0); }
+
+  function render() {
+    document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+    $app.innerHTML = tab === 'now' ? viewNow() : tab === 'today' ? viewToday() : tab === 'body' ? viewBody() : viewScore();
+  }
+
+  // live clock: tick every second, re-render when a block boundary passes
+  let lastBlockSig = '';
+  setInterval(() => {
+    if ($sheet.innerHTML) return;
+    const c = ctx();
+    const sig = c.key + '|' + (c.cur ? c.cur.id : '-');
+    if (sig !== lastBlockSig) { lastBlockSig = sig; flash = null; render(); return; }
+    if (tab !== 'now') return;
+    const el = document.getElementById('clock'); if (!el) return;
+    el.textContent = dur((Number(el.dataset.t) - Date.now()) / 1000);
+  }, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+  load();
+  day(S.appDayKey(new Date()));
+  save();
+  lastBlockSig = (() => { const c = ctx(); return c.key + '|' + (c.cur ? c.cur.id : '-'); })();
+  render();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
