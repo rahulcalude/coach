@@ -25,6 +25,7 @@
     if (!db) db = JSON.parse(JSON.stringify(DEFAULTS));
     db.settings = Object.assign({}, DEFAULTS.settings, db.settings || {});
     ['days', 'weights', 'dumps', 'owed', 'myFoods'].forEach(k => { if (!db[k]) db[k] = JSON.parse(JSON.stringify(DEFAULTS[k])); });
+    if (!db.startDay) db.startDay = db.firstDay === '2026-12-13' ? '2026-12-14' : db.firstDay;  // first install was at 1:37 AM, so the half-day before counts as setup
     Object.values(db.days).forEach(d => { ['kcal', 'carbs', 'fat', 'protein', 'fiber', 'water'].forEach(k => { if (typeof d[k] !== 'number') d[k] = 0; }); if (!d.foods) d.foods = []; });
   }
   // Daily nutrition targets: auto from body stats + goal, or manual from Settings.
@@ -36,6 +37,8 @@
     }
     return { kcal: st.kcal, protein: st.protein, carbs: st.carbs, fat: st.fat, fiber: st.fiber, water: st.water };
   }
+  // Day tracking counts from: days before it never show as missed.
+  function startKey() { return db.startDay || db.firstDay || S.appDayKey(new Date()); }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { /* storage full or blocked */ } }
   function day(key) {
     if (!db.days[key]) db.days[key] = { st: {}, at: {}, apps: 0, water: 0, kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0, meals: [], foods: [], skin: { am: false, pm: false }, review: null };
@@ -126,7 +129,7 @@
     if (!(todayMet && todayMet[hab] === true)) cur = S.addDays(cur, -1);
     for (let i = 0; i < 400; i++) {
       const k = S.dateKey(cur);
-      if (!db.firstDay || k < db.firstDay) break;
+      if (k < startKey()) break;
       const m = habitMet(k);
       if (!m) break;
       if (m[hab] === null) { cur = S.addDays(cur, -1); continue; }
@@ -314,7 +317,7 @@
     const c = ctx();
     const sc = score(c.key);
     const yk = S.dateKey(S.addDays(c.dt, -1));
-    const ys = db.days[yk] ? score(yk) : null;
+    const ys = db.days[yk] && yk >= startKey() ? score(yk) : null;
     let html = `<div class="row between" style="margin-bottom:14px;align-items:flex-end"><div class="col"><h1 style="margin:0;font-size:28px;letter-spacing:-.8px">Score</h1><span class="small muted">Today so far${ys !== null ? ' · yesterday ' + ys : ''}</span></div>
       <div class="row" style="align-items:baseline;gap:4px"><span class="g lime" style="font-weight:700;font-size:48px;letter-spacing:-2px">${sc}</span><span class="muted">/100</span></div></div><div class="stack">
       <div class="grid2">`;
@@ -331,7 +334,7 @@
       days.forEach((d, i) => {
         const k = S.dateKey(d); const m = habitMet(k);
         let cls = '';
-        if (!db.firstDay || k < db.firstDay) cls = 'na';
+        if (k < startKey()) cls = 'na';
         else if (m && m[h] === null) cls = 'na';
         else if (m && m[h]) cls = 'met';
         else if (i < 6) { cls = 'miss'; misses[h] = (misses[h] || 0) + 1; }
@@ -347,7 +350,7 @@
     return html;
   }
   function verdict(misses, key) {
-    const prior = db.firstDay && db.firstDay < key;
+    const prior = startKey() < key;
     if (!prior) return 'Day 1. No history yet. Your score starts counting today, so make it a strong one.';
     const order = Object.entries(misses).sort((a, b) => b[1] - a[1]);
     if (!order.length) return 'Clean week so far. Don\'t get comfortable. Same standard tomorrow.';
@@ -429,6 +432,8 @@
         <div class="field"><label for="s-d">Goal date</label><input class="inp" id="s-d" type="date" value="${st.goalDate}"></div>
       </div>
       <button class="btn primary" data-act="savesettings">Save settings</button>
+      <button class="btn" data-act="restart">Start tracking from today</button>
+      <span class="tiny muted" style="margin-top:-6px">Scores, streaks and the verdict count from ${fmtDay(S.fromKey(startKey()))}. Earlier days are kept but never shown as missed.</span>
       <div class="row"><button class="btn" style="flex:1" data-act="export">Back up data</button><label class="btn" style="flex:1;display:flex;align-items:center;justify-content:center">Restore<input type="file" accept="application/json" id="f-imp" style="display:none"></label></div>
       <button class="btn ghost" data-act="close">Close</button></div>`;
     }
@@ -659,6 +664,7 @@
           autoTargets: val('s-auto') !== '0', kcal: num('s-k') || 2917, carbs: num('s-cb') || 415, fat: num('s-ft') || 81 });
         save(); closeSheet(); break;
       }
+      case 'restart': db.startDay = c.key; save(); closeSheet(); break;
       case 'export': {
         const blob = new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' });
         const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'coach-backup-' + c.key + '.json'; a.click(); return;
