@@ -25,8 +25,33 @@
     if (!db) db = JSON.parse(JSON.stringify(DEFAULTS));
     db.settings = Object.assign({}, DEFAULTS.settings, db.settings || {});
     ['days', 'weights', 'dumps', 'owed', 'myFoods'].forEach(k => { if (!db[k]) db[k] = JSON.parse(JSON.stringify(DEFAULTS[k])); });
-    if (!db.startDay) db.startDay = db.firstDay === '2026-12-13' ? '2026-12-14' : db.firstDay;  // first install was at 1:37 AM, so the half-day before counts as setup
     Object.values(db.days).forEach(d => { ['kcal', 'carbs', 'fat', 'protein', 'fiber', 'water'].forEach(k => { if (typeof d[k] !== 'number') d[k] = 0; }); if (!d.foods) d.foods = []; });
+    // One-time cleanup (asked for on Dec 14): delete the setup night, Sun Dec 13. Anything logged after midnight
+    // that landed on it (before the 6:45 AM day start) moves to Mon Dec 14 so no real log is lost.
+    if (!db.cleanup1) {
+      const old = db.days['2026-12-13'];
+      if (old) {
+        const midnight = new Date(2026, 11, 14).getTime();
+        const keep = (old.foods || []).filter(f => (f.t || 0) >= midnight);
+        if (keep.length) {
+          const d = day('2026-12-14');
+          keep.forEach(f => {
+            d.foods.push(f);
+            if (typeof f.kcal === 'number') { d.kcal += f.kcal; d.carbs += f.c || 0; d.fat += f.f || 0; d.fiber += f.fib || 0; }
+            else d.fiber += f.f || 0;
+            d.protein += f.p || 0;
+          });
+        }
+        delete db.days['2026-12-13'];
+      }
+      db.weights = (db.weights || []).map(w => w.date === '2026-12-13' ? { date: '2026-12-14', kg: w.kg } : w)
+        .filter((w, i, a) => a.findIndex(x => x.date === w.date) === i);
+      db.owed = (db.owed || []).filter(o => o.from !== '2026-12-13');
+      const keys = Object.keys(db.days).sort(); db.firstDay = keys[0] || null;
+      if (db.startDay === '2026-12-13') delete db.startDay;
+      db.cleanup1 = true;
+    }
+    if (!db.startDay) db.startDay = db.firstDay || S.appDayKey(new Date());
   }
   // Daily nutrition targets: auto from body stats + goal, or manual from Settings.
   function T(key) {
